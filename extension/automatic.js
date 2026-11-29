@@ -185,6 +185,16 @@
     return true;
   }
 
+  function setGate(meter, volume) {
+    if (meter.gateTarget === volume) return;
+    meter.gateTarget = volume;
+    const gain = meter.gate.gain;
+    const now = meter.gate.context.currentTime;
+    gain.cancelAndHoldAtTime(now);
+    if (volume === 0) gain.setValueAtTime(0, now);
+    else gain.linearRampToValueAtTime(volume, now + 0.012);
+  }
+
   function release(entry) {
     entry.generation = (entry.generation || 0) + 1;
     entry.pending = false;
@@ -223,7 +233,7 @@
     if (!entries.some(entry => entry.meter && !entry.meter.node)) {
       clearInterval(timer); timer = undefined;
     }
-    if (!elements.size) closeEngine();
+    if (!elements.size || [...elements.keys()].every(media => media.paused || media.ended)) closeEngine();
     else if (engine?.state === 'running' && !entries.some(entry => entry.meter || entry.pending)) {
       quietly(() => engine.suspend());
     }
@@ -311,7 +321,7 @@
           if (!media.muted && entry.original > 0 && settings.volume > 0) {
             meter.verified = true;
             if (!write(media, entry, 0)) { fallback(); return; }
-            gate.gain.value = entry.original;
+            setGate(meter, entry.original);
           }
           entry.failures = 0;
         }
@@ -340,11 +350,11 @@
         const meter = entry.meter;
         meter.node.port.postMessage({ ...settings, volume: media.muted || entry.original === 0 ? 0 : settings.volume });
         if (media.muted || entry.original === 0 || settings.volume === 0) {
-          meter.gate.gain.value = 0;
+          setGate(meter, 0);
           meter.verified = false;
           write(media, entry, settings.volume === 0 ? 0 : entry.original);
         } else {
-          meter.gate.gain.value = meter.verified ? entry.original : 0;
+          setGate(meter, meter.verified ? entry.original : 0);
           write(media, entry, meter.verified ? 0 : nativeVolume(entry));
         }
       } else {
