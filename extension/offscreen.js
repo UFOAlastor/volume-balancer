@@ -37,7 +37,7 @@ function closeIdleContext() {
 
 async function getContext(signal) {
   if (!context || context.engine.state === 'closed') {
-    const engine = new AudioContext({ latencyHint: 'interactive' });
+    const engine = new AudioContext({ latencyHint: 'playback' });
     const record = { engine };
     context = record;
     record.ready = (async () => {

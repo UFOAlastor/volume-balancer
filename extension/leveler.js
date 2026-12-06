@@ -6,12 +6,14 @@ globalThis.BalanceLeveler = class BalanceLeveler {
     this.gain = 1;
     this.hold = 0;
     this.initialized = false;
+    this.settled = false;
   }
 
   update(energy, seconds, enabled = true) {
     if (!enabled) {
       this.gain = 1;
       this.initialized = false;
+      this.settled = false;
       this.hold = 0;
       return 1;
     }
@@ -20,18 +22,27 @@ globalThis.BalanceLeveler = class BalanceLeveler {
     if (!this.initialized) {
       this.energy = this.fastEnergy = energy;
       this.initialized = true;
-      this.gain = Math.max(0.05, Math.min(5, 0.16 / Math.sqrt(energy)));
+      // Attenuate loud starts immediately and allow only modest initial boost,
+      // preventing a +14 dB jump-burst on quiet/fade-in startup frames.
+      this.gain = Math.max(0.05, Math.min(1.6, 0.16 / Math.sqrt(energy)));
     }
     this.energy += (energy - this.energy) * (1 - Math.exp(-seconds / (energy > this.energy ? 0.6 : 2)));
     this.fastEnergy += (energy - this.fastEnergy) * (1 - Math.exp(-seconds / 0.025));
     const desired = Math.max(0.05, Math.min(5,
       0.16 / Math.sqrt(this.energy), 0.224 / Math.sqrt(this.fastEnergy)));
-    if (desired < this.gain) this.hold = 0.8;
-    else this.hold = Math.max(0, this.hold - seconds);
+    if (desired < this.gain) {
+      this.hold = 0.8;
+      this.settled = true;
+    } else {
+      this.hold = Math.max(0, this.hold - seconds);
+    }
     // A small dead band and slow recovery keep breaths and beats from pumping.
-    if (desired < this.gain || (!this.hold && desired > this.gain * 1.02)) {
+    if (desired < this.gain || (!this.hold && (!this.settled ? desired > this.gain * 1.001 : desired > this.gain * 1.02))) {
+      const releaseSeconds = this.settled ? 4 : 0.6;
       this.gain += (desired - this.gain) *
-        (1 - Math.exp(-seconds / (desired < this.gain ? 0.035 : 4)));
+        (1 - Math.exp(-seconds / (desired < this.gain ? 0.035 : releaseSeconds)));
+    } else if (!this.settled && desired <= this.gain * 1.001) {
+      this.settled = true;
     }
     return this.gain;
   }

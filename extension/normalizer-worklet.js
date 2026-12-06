@@ -9,7 +9,10 @@ class BalanceNormalizer extends AudioWorkletProcessor {
     const previous = options.processorOptions?.levelerState;
     if (previous && ['energy', 'fastEnergy', 'gain', 'hold'].every(key => Number.isFinite(previous[key])) &&
         previous.energy >= 0 && previous.fastEnergy >= 0 && previous.gain >= .05 && previous.gain <= 5 && previous.hold >= 0) {
-      Object.assign(this.dsp.leveler, previous, { initialized: previous.initialized === true });
+      Object.assign(this.dsp.leveler, previous, {
+        initialized: previous.initialized === true,
+        settled: previous.settled === true || previous.initialized === true,
+      });
       this.dsp.gain = previous.gain;
     }
     this.frames = 0;
@@ -25,7 +28,7 @@ class BalanceNormalizer extends AudioWorkletProcessor {
 
   process(inputs, outputs) {
     this.withoutHeartbeat += outputs[0][0]?.length || 0;
-    if (this.requiresHeartbeat && this.withoutHeartbeat > sampleRate * .8) this.disposed = true;
+    if (this.requiresHeartbeat && this.withoutHeartbeat > sampleRate * 1.5) this.disposed = true;
     if (this.disposed) {
       for (const channel of outputs[0] || []) channel.fill(0);
       return false;
@@ -33,8 +36,8 @@ class BalanceNormalizer extends AudioWorkletProcessor {
     this.dsp.process(inputs[0] || [], outputs[0]);
     this.frames += outputs[0][0]?.length || 0;
     if (this.frames >= sampleRate / 5) {
-      const { energy, fastEnergy, gain, hold, initialized } = this.dsp.leveler;
-      this.port.postMessage({ ...this.dsp.metrics, levelerState: { energy, fastEnergy, gain, hold, initialized } });
+      const { energy, fastEnergy, gain, hold, initialized, settled } = this.dsp.leveler;
+      this.port.postMessage({ ...this.dsp.metrics, levelerState: { energy, fastEnergy, gain, hold, initialized, settled } });
       this.frames = 0;
     }
     return true;

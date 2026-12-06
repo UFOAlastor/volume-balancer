@@ -173,7 +173,7 @@
 
   function write(media, entry, volume) {
     if (volume === 0 && entry.original > 0) {
-      const lease = JSON.stringify({ volume: entry.original, until: performance.now() + 1200 });
+      const lease = JSON.stringify({ volume: entry.original, until: performance.now() + 1800 });
       media.setAttribute(LEASE, lease);
       media.dispatchEvent(new Event('volume-balancer-lease', { bubbles: true, composed: true }));
       if (media.getAttribute(ACK) !== lease) return false; // Never suppress without independent recovery.
@@ -191,8 +191,9 @@
     const gain = meter.gate.gain;
     const now = meter.gate.context.currentTime;
     gain.cancelAndHoldAtTime(now);
-    if (volume === 0) gain.setValueAtTime(0, now);
-    else gain.linearRampToValueAtTime(volume, now + 0.012);
+    // Anchor at `now` so the first ramp never interpolates from t = 0.
+    gain.setValueAtTime(gain.value, now);
+    gain.linearRampToValueAtTime(volume, now + 0.012);
   }
 
   function release(entry) {
@@ -249,7 +250,7 @@
       // Observe a copy, never irreversibly take over the media element with
       // createMediaElementSource (a later cross-origin source could go silent).
       if (!engine) {
-        engine = new AudioContext();
+        engine = new AudioContext({ latencyHint: 'playback' });
         const context = engine;
         context.onstatechange = () => { if (engine === context && context.state !== 'running') tick(); };
       }
@@ -288,7 +289,7 @@
         channelCount: 2, channelCountMode: 'explicit', processorOptions: { ...settings, levelerState: entry.levelerState, requiresHeartbeat: true },
       });
       gate = context.createGain();
-      gate.gain.value = 0;
+      gate.gain.setValueAtTime(0, gate.context.currentTime);
       const meter = { stream, source, node, gate, metrics: null, verified: false,
         lastSignal: performance.now(), lastMetrics: performance.now() };
       const fallback = () => {
@@ -324,6 +325,10 @@
             setGate(meter, entry.original);
           }
           entry.failures = 0;
+        } else if (meter.verified && !media.muted && entry.original > 0 && settings.volume > 0) {
+          // Keep the lease alive across brief quiet/silent pauses so native
+          // audio does not unexpectedly expire and overlap on resumption.
+          if (!write(media, entry, 0)) { fallback(); return; }
         }
       };
       node.port.postMessage({ ...settings, volume: media.muted || entry.original === 0 ? 0 : settings.volume });
@@ -387,7 +392,8 @@
         const meter = entry.meter, now = performance.now();
         // Silence is ambiguous (including restricted PCM). Relinquish ownership
         // instead of holding native output at zero indefinitely.
-        if (now - meter.lastMetrics > 1500 || now - meter.lastSignal > 1500) meter.fallback();
+        const silenceLimit = meter.verified ? 5000 : 1500;
+        if (now - meter.lastMetrics > 2000 || now - meter.lastSignal > silenceLimit) meter.fallback();
         continue;
       }
       const { analyser, samples } = entry.meter;
@@ -436,9 +442,13 @@
     };
     media.addEventListener('volumechange', entry.onMute);
     entry.onIntent = () => {
-      if (media.getAttribute(INTENT) !== '0') return;
+      const raw = media.getAttribute(INTENT);
+      if (raw == null) return;
       media.removeAttribute(INTENT);
-      entry.original = entry.applied = 0;
+      const value = Number(raw);
+      if (!Number.isFinite(value) || value < 0 || value > 1) return;
+      entry.original = value;
+      if (value === 0) entry.applied = 0;
       apply(media, entry);
     };
     media.addEventListener('volume-balancer-intent', entry.onIntent);

@@ -8,6 +8,7 @@
   const volume = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'volume');
   const nativeVolume = media => volume.get.call(media);
   let timer;
+  let forwarding = false;
   function forget(media) {
     leases.delete(media);
     media.removeAttribute(LEASE); media.removeAttribute(ACK);
@@ -42,7 +43,7 @@
   }, true);
   window.addEventListener('volumechange', event => {
     const media = event.composedPath()[0], lease = leases.get(media);
-    if (!lease) return;
+    if (!lease || forwarding) return;
     if (nativeVolume(media) !== 0) { forget(media); return; }
     if (media.muted !== lease.muted) { restore(media, lease); return; }
     // Do not let websites persist our private suppression as a user choice.
@@ -77,11 +78,23 @@
     },
     set(value) {
       const lease = leases.get(this);
-      const explicitZero = lease && Number(value) === 0;
+      const numeric = Number(value);
+      const explicitZero = lease && numeric === 0;
       const unchanged = nativeVolume(this) === 0;
-      // A player may write its displayed volume back while we suppress native audio.
-      if (unchanged && lease && value === lease.volume &&
-          performance.now() < lease.until && this.hasAttribute(LEASE)) return;
+      // Keep native audio suppressed while a valid lease is active so player
+      // loudness writes (e.g. YouTube/Bilibili) cannot leak native audio in
+      // parallel with Web Audio. Forward valid nonzero updates to the isolated
+      // controller and keep lease.volume current for fail-open restoration.
+      if (unchanged && lease && Number.isFinite(numeric) && numeric > 0 && numeric <= 1 &&
+          performance.now() < lease.until && this.hasAttribute(LEASE)) {
+        if (Math.abs(numeric - lease.volume) < 1e-4) return;
+        lease.volume = numeric;
+        this.setAttribute(INTENT, String(numeric));
+        this.dispatchEvent(new Event('volume-balancer-intent', { bubbles: true, composed: true }));
+        forwarding = true;
+        try { this.dispatchEvent(new Event('volumechange')); } finally { forwarding = false; }
+        return;
+      }
       volume.set.call(this, value);
       if (explicitZero) {
         forget(this); this.setAttribute(INTENT, '0');
